@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: EvolZero emotional LLM agent living in the EvolZen voxel world
+
+Parameters:
+  LlmProvider:
+    Type: String
+    Default: mock
+    AllowedValues: [mock, openai, anthropic, groq, compat]
+  LlmApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+  LlmModel:
+    Type: String
+    Default: ''
+  LlmBaseUrl:
+    Type: String
+    Default: ''
+  AgentName:
+    Type: String
+    Default: Aria
+
+Globals:
+  Function:
+    Runtime: python3.11
+    Architectures: [arm64]
+    MemorySize: 1024
+    Timeout: 60
+
+Resources:
+  MindFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub evolzero-mind-${AWS::StackName}
+      Handler: lambda_handler.handler
+      CodeUri: .
+      Environment:
+        Variables:
+          LLM_PROVIDER: !Ref LlmProvider
+          LLM_API_KEY: !Ref LlmApiKey
+          LLM_MODEL: !Ref LlmModel
+          LLM_BASE_URL: !Ref LlmBaseUrl
+          AGENT_NAME: !Ref AgentName
+          STATE_BACKEND: dynamodb
+          TABLE_NAME: !Ref MemoryTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MemoryTable
+      FunctionUrlConfig:
+        AuthType: NONE
+        Cors:
+          AllowOrigins: ['*']
+          AllowHeaders: ['*']
+          AllowMethods: ['*']
+
+  MemoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub evolzero-memory-${AWS::StackName}
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      BillingMode: PAY_PER_REQUEST
+      TimeToLiveSpecification:
+        AttributeName: expires
+        Enabled: true
+
+Outputs:
+  MindUrl:
+    Description: Function URL for the mind service
+    Value: !GetAtt MindFunction.FunctionUrl
