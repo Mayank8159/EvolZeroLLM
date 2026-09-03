@@ -64,6 +64,8 @@ def main() -> None:
             print(f"   thought : {r['thought']}")
             if r["speech"]:
                 print(f'   says    : "{r["speech"]}"')
+            if "reward" in r:
+                print(f"   reward  : {r['reward']:+.3f}  (rl_updates={r.get('rl', {}).get('n_updates', 0)} eps={r.get('rl', {}).get('epsilon', 0):.3f})")
             if r["outcome_events"] or r["need_events"]:
                 print(f"   events  : {', '.join(r['outcome_events'] + r['need_events'])}")
     except LLMError as exc:

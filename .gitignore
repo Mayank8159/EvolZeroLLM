@@ -9,3 +9,7 @@ samconfig.toml
 data/
 .env
 *.npz
+*.npy
+voxel_meta.json
+EvolZen_World-*/*.png
+EvolZen_World-*/**/*.png

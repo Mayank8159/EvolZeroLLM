@@ -12,6 +12,7 @@ def perception_block(world: WorldAdapter, x: float, z: float) -> str:
         lines.append(f"NEAR {item}")
     if world.house_count is not None:
         lines.append(f"WORLD houses_registered={world.house_count}")
+    lines.extend(world.terrain_summary(x, z))
     return "\n".join(lines)
 
 

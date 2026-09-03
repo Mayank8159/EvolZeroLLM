@@ -1,4 +1,4 @@
-from app.mind.brain import AgentEngine, default_core
+from app.mind.brain import AgentEngine
 from app.mind.llm import MockLLM
 from app.mind.memory import LocalMemory
 from app.world.adapter import WorldAdapter
@@ -12,7 +12,20 @@ def test_first_tick_moves_agent(tmp_path):
     engine = make_engine(tmp_path)
     result = engine.tick()
     assert result["tick"] == 1
-    assert result["position"] != {"x": 520.0, "z": 480.0}
+    # initial needs are healthy, so the agent should roam; RL engages on tick 1
+    assert result["rl"]["n_updates"] >= 1
+
+
+def test_agent_wanders_over_ticks(tmp_path):
+    engine = make_engine(tmp_path)
+    start = engine.state()["position"]
+    moved = False
+    for _ in range(20):
+        r = engine.tick()
+        if r["position"] != start:
+            moved = True
+            break
+    assert moved
 
 
 def test_eat_blocked_outside_farm_zone(tmp_path):
@@ -36,12 +49,23 @@ def test_eat_works_in_farm_zone_and_sates(tmp_path):
     assert core["hunger"] < 0.35
 
 
-def test_rest_restores_energy(tmp_path):
+def test_daytime_rest_recovers_partial_energy(tmp_path):
     engine = make_engine(tmp_path)
     core = engine._core()
     core["energy"] = 0.05
     outcomes = engine._execute_action(core, {"type": "rest"})
     assert outcomes == ["rested"]
+    assert core["energy"] == 0.55
+
+
+def test_night_sleep_fully_restores_energy(tmp_path):
+    engine = make_engine(tmp_path)
+    core = engine._core()
+    core["clock_sec"] = 21 * 3600  # 21:00 → night
+    core["clock_days"] = 0
+    core["energy"] = 0.05
+    outcomes = engine._execute_action(core, {"type": "sleep"})
+    assert outcomes == ["slept"]
     assert core["energy"] == 1.0
 
 

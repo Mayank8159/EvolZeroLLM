@@ -4,9 +4,14 @@ import json
 import random
 
 from ..world.adapter import WorldAdapter
+from . import clock
 from .emotions import BASELINE, Pad, appraise
 from .llm import BaseLLM, LLMError
 from .perception import perception_block
+from .rl import RLPanel, propose_candidates, state_key
+from .speed import SPEED_CAP_MPS, heading_to_degrees, max_distance_per_tick
+
+NIGHT_HOURS = (clock.SUNSET // 3600, 24) + (0, clock.SUNRISE // 3600)
 
 DIRECTION_VECTORS = {
     "north": (0.0, -1.0),
@@ -16,7 +21,6 @@ DIRECTION_VECTORS = {
 }
 
 STEP_METERS = 24.0
-FAST_STEP_METERS = 120.0
 ARRIVAL_RADIUS = 15.0
 REFLECT_EVERY = 8
 MAX_FACTS = 20
@@ -35,12 +39,15 @@ def default_core() -> dict:
     return {
         "tick": 0,
         "pos": [520.0, 480.0],
+        "clock_sec": clock.DEFAULT_START_SECONDS,
+        "clock_days": 0,
         "hunger": 0.25,
         "energy": 0.85,
         "social": 0.6,
         "pad": BASELINE.to_dict(),
         "latches": {},
         "convo": [],
+        "rl": None,
     }
 
 
@@ -51,18 +58,37 @@ class AgentEngine:
         self.world = world
         self.name = name
 
+    def _rl(self, core: dict) -> RLPanel:
+        panel = core.setdefault("rl", None)
+        if not isinstance(panel, RLPanel):
+            panel = RLPanel.from_dict(panel)
+            core["rl"] = panel
+        return panel
+
+    def _heading_deg(self, core: dict) -> float:
+        """Heading (degrees, compass) from the last executed move, for the 3D
+        view to orient the agent sprite while it walks."""
+        dx, dz = core.get("last_delta", (0.0, 0.0))
+        return round(heading_to_degrees(dx, dz), 1)
+
     def reset(self) -> None:
         self.store.reset()
         self.store.set_state("core", default_core())
 
     def state(self) -> dict:
-        core = self.store.get_state("core") or default_core()
+        core = self._core()
         pad = Pad.from_dict(core["pad"])
         x, z = core["pos"]
         return {
             "name": self.name,
             "tick": core["tick"],
             "position": {"x": round(x, 1), "z": round(z, 1)},
+            "heading": self._heading_deg(core),
+            "speed_cap_mps": round(SPEED_CAP_MPS, 3),
+            "date": clock.date_string(core["clock_sec"], core["clock_days"]),
+            "clock": clock.seconds_to_string(core["clock_sec"]),
+            "is_night": clock.is_night(core["clock_sec"]),
+            "clock_state": clock.clock_state(core["clock_sec"], core["clock_days"]),
             "zone": self.world.zone(x, z),
             "needs": {
                 "hunger": round(core["hunger"], 3),
@@ -71,12 +97,21 @@ class AgentEngine:
             },
             "emotion": {**pad.to_dict(), "mood": pad.mood_label()},
             "facts": self.store.get_facts(),
+            "rl": self._rl(core).snapshot(),
         }
 
     def _core(self) -> dict:
         core = self.store.get_state("core")
         if core is None:
             core = default_core()
+            self.store.set_state("core", core)
+            return core
+        # Backfill any keys added after the state was first persisted, so
+        # older saved cores (e.g. before the in-world clock) keep working.
+        defaults = default_core()
+        if any(k not in core for k in defaults):
+            migrated = {**defaults, **core}
+            core.update(migrated)
             self.store.set_state("core", core)
         return core
 
@@ -85,8 +120,9 @@ class AgentEngine:
 
     def _drift_needs(self, core: dict) -> list[str]:
         events: list[str] = []
+        night = clock.is_night(core["clock_sec"])
         core["hunger"] = min(1.0, core["hunger"] + 0.035)
-        core["energy"] = max(0.0, core["energy"] - 0.025)
+        core["energy"] = max(0.0, core["energy"] - (0.012 if night else 0.025))
         core["social"] = max(0.0, core["social"] - 0.02)
         latches = core.setdefault("latches", {})
 
@@ -105,67 +141,95 @@ class AgentEngine:
             events.append("lonely")
         elif core["social"] > 0.5:
             latches["lonely"] = False
+        if night and not latches.get("bedtime"):
+            latches["bedtime"] = True
+            events.append("bedtime")
+        elif not night:
+            latches["bedtime"] = False
         return events
 
     def _execute_action(self, core: dict, action: dict) -> list[str]:
         kind = str(action.get("type", "idle")).lower()
         x, z = core["pos"]
         out: list[str] = []
+        night = clock.is_night(core["clock_sec"])
+        # Hard cap: an agent may not teleport farther than 20 km/h in one tick.
+        max_step = max_distance_per_tick()
+        latches = core.setdefault("latches", {})
+        core["last_delta"] = (0.0, 0.0)
 
-        if kind == "move":
-            dx, dz = DIRECTION_VECTORS.get(str(action.get("direction", "")).lower(), (0.0, 0.0))
-            nx = min(998.0, max(2.0, x + dx * STEP_METERS))
-            nz = min(998.0, max(2.0, z + dz * STEP_METERS))
-            if (nx, nz) == (x, z):
-                out.append("blocked")
-            else:
-                core["pos"] = [nx, nz]
-                core["energy"] = max(0.0, core["energy"] - 0.01)
-        elif kind == "go_to":
-            target_name = str(action.get("target", "")).lower().replace(" ", "_")
-            target = self.world.landmarks.get(target_name)
-            if target is None:
-                out.append("blocked")
-            else:
-                tx, tz = target
-                d = ((tx - x) ** 2 + (tz - z) ** 2) ** 0.5
-                if d <= ARRIVAL_RADIUS:
-                    out.append("arrived_landmark")
+        if kind in ("move", "go_to", "explore"):
+            done = False
+            if kind == "move":
+                dx, dz = DIRECTION_VECTORS.get(str(action.get("direction", "")).lower(), (0.0, 0.0))
+                nx = min(998.0, max(2.0, x + dx * STEP_METERS))
+                nz = min(998.0, max(2.0, z + dz * STEP_METERS))
+            elif kind == "go_to":
+                target_name = str(action.get("target", "")).lower().replace(" ", "_")
+                target = self.world.landmarks.get(target_name)
+                if target is None:
+                    out.append("blocked")
+                    done = True
                 else:
-                    step = min(d, FAST_STEP_METERS)
-                    core["pos"] = [x + (tx - x) / d * step, z + (tz - z) / d * step]
-                    core["energy"] = max(0.0, core["energy"] - 0.01)
-                    if d <= FAST_STEP_METERS + ARRIVAL_RADIUS:
+                    tx, tz = target
+                    d = ((tx - x) ** 2 + (tz - z) ** 2) ** 0.5
+                    if d <= ARRIVAL_RADIUS:
                         out.append("arrived_landmark")
-        elif kind == "explore":
-            direction = random.choice(list(DIRECTION_VECTORS))
-            dx, dz = DIRECTION_VECTORS[direction]
-            old_zone = self.world.zone(x, z)
-            nx = min(998.0, max(2.0, x + dx * STEP_METERS * 2))
-            nz = min(998.0, max(2.0, z + dz * STEP_METERS * 2))
-            core["pos"] = [nx, nz]
-            core["energy"] = max(0.0, core["energy"] - 0.02)
-            if self.world.zone(nx, nz) != old_zone:
-                out.append("explored_new")
+                        done = True
+                    else:
+                        step = min(d, max_step)
+                        nx = x + (tx - x) / max(d, 1e-6) * step
+                        nz = z + (tz - z) / max(d, 1e-6) * step
+            else:  # explore
+                direction = random.choice(list(DIRECTION_VECTORS))
+                dx, dz = DIRECTION_VECTORS[direction]
+                nx = min(998.0, max(2.0, x + dx * STEP_METERS * 2))
+                nz = min(998.0, max(2.0, z + dz * STEP_METERS * 2))
+
+            if not done:
+                # Enforce the 20 km/h cap on the actual displacement.
+                travel = ((nx - x) ** 2 + (nz - z) ** 2) ** 0.5
+                if travel > max_step and travel > 1e-6:
+                    nx = x + (nx - x) / travel * max_step
+                    nz = z + (nz - z) / travel * max_step
+                if (round(nx, 2), round(nz, 2)) == (round(x, 2), round(z, 2)) or not self.world.walkable(nx, nz):
+                    out.append("blocked")
+                else:
+                    core["pos"] = [nx, nz]
+                    core["last_delta"] = (nx - x, nz - z)
+                    core["energy"] = max(0.0, core["energy"] - 0.01)
+                    if kind == "explore" and self.world.zone(nx, nz) != self.world.zone(x, z):
+                        out.append("explored_new")
+                    if kind == "go_to" and d <= ARRIVAL_RADIUS:
+                        out.append("arrived_landmark")
+            return [e for e in out if e != "idle"]
+
+        elif kind in ("rest", "sleep"):
+            if night:
+                core["energy"] = 1.0
+                latches["exhausted"] = False
+                out.append("slept")
+            else:
+                core["energy"] = min(1.0, core["energy"] + 0.5)
+                out.append("rested")
         elif kind == "eat":
-            if self.world.in_farm_zone(x, z):
-                was_hungry = core["latches"].get("hungry", False)
+            if self.world.in_farm_zone(x, z) or self.world.has_food(x, z):
+                was_hungry = latches.get("hungry", False)
                 core["hunger"] = max(0.02, core["hunger"] - 0.6)
                 out.append("ate")
                 if was_hungry:
                     out.append("sated")
             else:
                 out.append("blocked")
-        elif kind == "rest":
-            core["energy"] = 1.0
-            out.append("rested")
         else:
             out.append("idle")
         return [e for e in out if e != "idle"]
 
-    def _system_prompt(self, pad: Pad) -> str:
+    def _system_prompt(self, pad: Pad, core: dict) -> str:
         mood = pad.mood_label()
         p, a, d = pad.pleasure, pad.arousal, pad.dominance
+        night = clock.is_night(core["clock_sec"])
+        period = "night (people are asleep; good time to sleep yourself)" if night else "daytime"
         return (
             f"You are {self.name}, an embodied AI mind living inside EvolZen, "
             "a 1km x 1km voxel world where X points east and Z points south. "
@@ -174,19 +238,24 @@ class AgentEngine:
             "(pleasure, arousal, dominance, each -1..1).\n"
             f"Current feeling: {mood.upper()} (P={p:.2f} A={a:.2f} D={d:.2f}). "
             "Let this emotional state color your thoughts, speech and choices.\n"
+            f"It is currently {period}. Sleep (action type 'sleep') to regain energy "
+            "when it is night and you are tired.\n"
             "Biological-style needs push you: hunger rises, energy drains, loneliness grows. "
             "Eat crops in the west farm belt, rest when exhausted, seek people when lonely.\n"
             'Respond ONLY with a single JSON object: '
             '{"thought": "<one vivid inner-monologue sentence>",'
             ' "speech": "<optional short spoken line>",'
-            ' "action": {"type": "move|go_to|explore|eat|rest|idle",'
+            ' "action": {"type": "move|go_to|explore|eat|rest|sleep|idle",'
             ' "direction": "north|south|east|west", "target": "<landmark name>"}}'
         )
 
     def _state_block(self, core: dict, pad: Pad) -> str:
         x, z = core["pos"]
+        night = clock.is_night(core["clock_sec"])
         lines = [
             f"TICK={core['tick']}",
+            f"DATE={clock.date_string(core['clock_sec'], core['clock_days'])}",
+            f"TIME={clock.seconds_to_string(core['clock_sec'])} ({'NIGHT' if night else 'DAY'})",
             f"POS=({x:.0f},{z:.0f})",
             f"HUNGER={core['hunger']:.2f}",
             f"ENERGY={core['energy']:.2f}",
@@ -243,32 +312,65 @@ class AgentEngine:
     def tick(self) -> dict:
         core = self._core()
         core["tick"] += 1
+        # Advance the in-world clock (a full day ~ every 360 ticks).
+        core["clock_sec"], days_passed = clock.advance_time(core["clock_sec"])
+        core["clock_days"] = core.get("clock_days", 0) + days_passed
         need_events = self._drift_needs(core)
         pad = Pad.from_dict(core["pad"]).decay_toward(BASELINE)
         pad = appraise(pad, need_events)
+        rl = self._rl(core)
 
         x, z = core["pos"]
         surroundings = perception_block(self.world, x, z)
+        prev_key = state_key(
+            zone=self.world.zone(x, z),
+            needs=core,
+            n_actions=len(core.get("convo", [])),
+            night=clock.is_night(core["clock_sec"]),
+        )
 
+        llm_proposal = None
         try:
-            decision = self.llm.decide(
-                self._system_prompt(pad), self._state_block(core, pad)
+            llm_proposal = self.llm.decide(
+                self._system_prompt(pad, core), self._state_block(core, pad)
             )
         except LLMError as e:
-            decision = {
+            llm_proposal = {
                 "thought": f"(mind offline: {e})",
                 "speech": "",
                 "action": {"type": "idle"},
             }
 
+        candidates = propose_candidates(llm_proposal, self.world, core)
+        decision = rl.select(candidates, prev_key)
+
+        needs_before = {k: core[k] for k in ("hunger", "energy", "social")}
         outcomes = self._execute_action(core, decision.get("action") or {})
+        needs_after = {k: core[k] for k in ("hunger", "energy", "social")}
+        # Positive = wellbeing improved: hunger down, energy/social up.
+        improvement = {
+            "hunger": needs_before["hunger"] - needs_after["hunger"],
+            "energy": needs_after["energy"] - needs_before["energy"],
+            "social": needs_after["social"] - needs_before["social"],
+        }
+        reward = rl.step_reward(outcomes, improvement)
+
+        next_key = state_key(
+            zone=self.world.zone(*core["pos"]),
+            needs=core,
+            n_actions=len(core.get("convo", [])),
+            night=clock.is_night(core["clock_sec"]),
+        )
+        rl.update(prev_key, rl.last_action_id(), reward, next_key)
+        core["rl"] = rl.to_dict()
+
         pad = appraise(pad, outcomes)
         core["pad"] = pad.to_dict()
 
         thought = str(decision.get("thought", ""))[:300]
         speech = str(decision.get("speech", ""))[:200]
         text = f"{surroundings.splitlines()[0].replace('ZONE=', 'zone:')} | {thought}"
-        self._record(core, text, pad, {"speech": speech, "outcomes": outcomes})
+        self._record(core, text, pad, {"speech": speech, "outcomes": outcomes, "reward": round(reward, 3)})
 
         if core["tick"] % REFLECT_EVERY == 0:
             self._reflect(core)
@@ -278,6 +380,9 @@ class AgentEngine:
         return {
             "tick": core["tick"],
             "position": {"x": round(nx, 1), "z": round(nz, 1)},
+            "heading": self._heading_deg(core),
+            "clock_state": clock.clock_state(core["clock_sec"], core["clock_days"]),
+            "is_night": clock.is_night(core["clock_sec"]),
             "zone": self.world.zone(nx, nz),
             "needs": {
                 "hunger": round(core["hunger"], 3),
@@ -290,6 +395,8 @@ class AgentEngine:
             "action": decision.get("action"),
             "outcome_events": outcomes,
             "need_events": need_events,
+            "reward": round(reward, 3),
+            "rl": rl.snapshot(),
         }
 
     def chat(self, user_text: str) -> dict:
@@ -316,7 +423,7 @@ class AgentEngine:
             + f'A visitor says to you: "{user_text}"\n'
             + f"Reply in character as {self.name}. One or two sentences."
         )
-        persona = self._system_prompt(pad).split("Respond ONLY")[0].strip()
+        persona = self._system_prompt(pad, core).split("Respond ONLY")[0].strip()
         try:
             reply = self.llm.complete(
                 persona,

@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>EvolZero · World & Agent Monitor</title>
+<script src="https://unpkg.com/three@0.128.0/build/three.min.js"></script>
+<style>
+  :root{
+    --bg:#0d1117;--panel:#141b26;--panel2:#1d2633;--border:#273447;
+    --text:#dce5ef;--muted:#7f8ea0;--accent:#4fd0ff;--gold:#ffd24a;
+    --good:#5cd97e;--warn:#ffb454;--bad:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,Menlo,monospace;font-size:13px;overflow:hidden}
+  #top{position:fixed;top:0;left:0;right:0;height:52px;background:var(--panel);border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 14px;gap:12px;z-index:9}
+  #top .logo{font-size:15px;font-weight:800;color:var(--accent);white-space:nowrap}
+  #calendar{display:flex;flex-direction:column;text-align:center;line-height:1.05;padding:4px 12px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);min-width:118px;font-size:12px}
+  #calendar .dat{font-weight:800;color:var(--gold);white-space:nowrap}
+  #calendar .sub{color:var(--muted);font-size:10px}
+  #clockbar{display:flex;flex-direction:column;line-height:1.05;font-size:11px;color:var(--muted)}
+  #clockbar b{font-size:16px;color:var(--accent)}
+  .spacer{flex:1}
+  .tabs{display:flex;gap:4px;background:var(--panel2);border-radius:9px;padding:5px}
+  .tabs button{border:none;background:transparent;color:var(--muted);padding:6px 13px;border-radius:6px;font-weight:800;cursor:pointer;font-family:inherit}
+  .tabs button.on{background:var(--accent);color:#04222b}
+  button.btn{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 11px;font-family:inherit;font-weight:700;cursor:pointer}
+  button.btn:disabled{opacity:.4}
+  #playBtn{background:var(--accent);color:#04222b;border:none;border-radius:8px;padding:7px 13px;font-weight:800;cursor:pointer}
+  #views{position:fixed;top:52px;left:0;right:0;bottom:0}
+  #v3d,#v2d{position:absolute;inset:0;display:none;background:#0d1117}
+  #v3d.on,#v2d.on{display:block}
+  #hud{position:absolute;top:52px;right:0;bottom:0;width:318px;background:rgba(13,17,23,.87);border-left:1px solid var(--border);display:flex;flex-direction:column;gap:9px;padding:9px;overflow-y:auto;z-index:8;font-size:12px}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:9px 11px}
+  .panel h3{font-size:10.5px;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin:0 0 7px}
+  .g2{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+  .need .lbl{display:flex;justify-content:space-between;color:var(--muted);margin-bottom:2px}
+  .bar{height:7px;background:var(--panel2);border-radius:5px;overflow:hidden}
+  .bar>i{display:block;height:100%;transition:width .4s}
+  .mood{font-size:16px;font-weight:800}
+  .frow{display:flex;justify-content:space-between;color:var(--muted);margin-bottom:3px}
+  .frow b{color:var(--text)}
+  #feed{max-height:172px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;font-size:11px}
+  .ev{border-left:3px solid var(--border);padding:5px 7px;background:var(--panel2);border-radius:0 6px 6px 0}
+  .ev .t{color:var(--muted);font-size:9.5px}.ev .th{color:var(--text);margin:1px 0}.ev .sp{color:var(--accent);font-style:italic}.ev .rw{color:var(--good);font-size:10px;font-weight:800}
+  .chip{display:inline-block;background:var(--panel2);border:1px solid var(--border);border-radius:6px;padding:2px 6px;margin:2px;font-size:9.5px}
+  #facts{max-height:86px;overflow-y:auto}
+  .row{display:flex;gap:8px}.row input{flex:1;background:var(--panel2);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:7px 9px;font-family:inherit}
+  #chatOut{margin-top:6px;color:var(--good);font-size:11px}
+  #thinkBox{position:absolute;display:none;max-width:320px;transform:translate(-50%,-140%);background:rgba(5,8,12,.9);color:var(--text);border:1px solid var(--accent);border-radius:9px;padding:6px 10px;font-size:11px;line-height:1.3;box-shadow:0 3px 14px rgba(0,0,0,.6);pointer-events:none;z-index:9}
+  #thinkBox .who{color:var(--accent);font-weight:800;font-size:10px}
+  #hint{position:absolute;left:12px;top:60px;z-index:5;background:rgba(13,17,23,.85);border:1px solid var(--border);border-radius:8px;padding:7px 11px;font-size:10.5px;color:var(--muted);line-height:1.55;white-space:pre-line;pointer-events:none}
+  #north{position:absolute;left:50%;top:47%;transform:translate(-50%,-50%);font-size:9px;color:var(--muted);opacity:.7;pointer-events:none;z-index:4}
+  #legend{position:absolute;left:12px;bottom:12px;background:rgba(13,17,23,.88);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:10px;color:var(--muted);z-index:5;display:grid;grid-template-columns:1fr 1fr;gap:2px 12px}
+  .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px;background:#888}
+  #map2d{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;background:#0d1117}
+  #ov2d{position:absolute;z-index:2;pointer-events:none}
+  #statusbar{position:absolute;left:0;bottom:0;right:0;height:0;color:var(--bad)}
+  #loading{position:absolute;top:50%;left:calc(50% - 318px/2);transform:translate(-50%,-50%);color:var(--accent);font-size:15px;z-index:20}
+</style>
+</head>
+<body>
+<header id="top">
+  <div class="logo">⟁ EVOLZERO</div>
+  <div id="calendar"><div class="dat" id="calDate">—</div><div class="sub" id="calSub">—</div></div>
+  <div id="clockbar"><b id="clockTime">--:--</b><span id="clockPhase">connecting…</span></div>
+  <div class="spacer"></div>
+  <div class="tabs"><button id="tab2d" class="on">2D Map</button><button id="tab3d">3D Free Cam</button></div>
+  <button id="playBtn">▶ Autoplay</button>
+  <button id="resetBtn" class="btn">⟲ Reset</button>
+  <button id="stepBtn" class="btn">⏭ Step</button>
+</header>
+
+<div id="views">
+  <div id="v3d" tabindex="0">
+    <div id="thinkBox"><span class="who" id="tbWho">Aria</span> · <span id="tbClock">--:--</span><br/><span id="tbText">—</span></div>
+    <div id="hint">🖱 left-drag = orbit&nbsp;·&nbsp;wheel = zoom
+W A S D fly · ⇧ = down · Space = up</div>
+    <div id="north">N</div>
+  </div>
+  <div id="v2d">
+    <img id="map2d" src="/map.png" alt="world"/>
+    <canvas id="ov2d" width="1000" height="1000"></canvas>
+    <div id="legend"><span><span class="sw" style="background:#828282"></span>road</span><span><span class="sw" style="background:#a6a6a6"></span>concrete</span><span><span class="sw" style="background:#a8c572"></span>grass</span><span><span class="sw" style="background:#d9b326"></span>crops</span><span><span class="sw" style="background:#bf4d33"></span>brick</span><span><span class="sw" style="background:#666f73"></span>roof</span><span><span class="sw" style="background:#242424"></span>void</span><span><span class="sw" style="background:#4fd0ff"></span>agent</span></div>
+  </div>
+
+  <div id="hud">
+    <div class="g2">
+      <div class="panel"><h3>Needs</h3>
+        <div class="need"><div class="lbl"><span>Hunger</span><span id="hungerV"></span></div><div class="bar"><i id="hungerB"></i></div></div>
+        <div class="need"><div class="lbl"><span>Energy</span><span id="energyV"></span></div><div class="bar"><i id="energyB"></i></div></div>
+        <div class="need"><div class="lbl"><span>Social</span><span id="socialV"></span></div><div class="bar"><i id="socialB"></i></div></div>
+      </div>
+      <div class="panel"><h3>Emotion</h3><div class="mood" id="mood">—</div>
+        <div class="frow"><span>Pleasure</span><b id="plV"></b></div>
+        <div class="frow"><span>Arousal</span><b id="arV"></b></div>
+        <div class="frow"><span>Dominance</span><b id="doV"></b></div>
+      </div>
+    </div>
+    <div class="panel"><h3>Agent</h3>
+      <div class="frow"><span>Position</span><b id="posV"></b></div>
+      <div class="frow"><span>Zone</span><b id="zoneV"></b></div>
+      <div class="frow"><span>Speed cap</span><b id="spdV"></b></div>
+      <div class="frow"><span>RL updates</span><b id="rlUpdV"></b></div>
+      <div class="frow"><span>Total reward</span><b id="rlRewV"></b></div>
+      <div class="frow"><span>Exploration ε</span><b id="rlEpsV"></b></div>
+      <div class="frow"><span>Q-table size</span><b id="rlQV"></b></div>
+    </div>
+    <div class="panel"><h3>Live Feed</h3><div id="feed"><div class="ev">Waiting…</div></div></div>
+    <div class="panel"><h3>Known Facts</h3><div id="facts"><span class="chip">—</span></div></div>
+    <div class="panel"><h3>Chat</h3><div class="row"><input id="chatIn" placeholder="Say something…"/><button id="chatBtn" class="btn">Send</button></div><div id="chatOut"></div></div>
+  </div>
+  <div id="loading">loading world…</div>
+</div>
+
+<script>
+const MAP=1000, WORLD=MAP, SPEED=5.556;
+const $=i=>document.getElementById(i);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const esc=s=>String(s??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const oc=$("ov2d").getContext("2d");
+let pixelScale=1;
+let st=null,m3d=null;
+let trail=[],lastFeedTick=-1;
+let autoplay=false,timer=null;
+
+/* ============ state / feed ============ */
+async function tick(){ try{st=await(await fetch("/state")).json();}catch(e){st=null;} hud(); draw2d(); }
+async function load3d(){ try{const r=await fetch("/map3d?cell_m=6&max_bodies=14000");m3d=await r.json();$("loading").style.display="none";}catch(e){console.error("load3d:",e);} }
+async function feed(){
+  try{
+    const r=await(await fetch("/memories?limit=12")).json();const ev=r.memories||[];
+    if(!ev.length)return;const nw=ev[ev.length-1];
+    if(nw.tick===lastFeedTick)return;lastFeedTick=nw.tick;
+    $("feed").innerHTML=[...ev].reverse().map(e=>{
+      const o=(e.outcomes||[]).join(", ");
+      return `<div class="ev"><div class="t">t${e.tick}</div><div class="th">${esc(e.text)}</div>`+
+        (e.speech?`<div class="sp">“${esc(e.speech)}”</div>`:"")+
+        (o?`<div>${esc(o)}</div>`:"")+
+        (e.reward!=null?`<div class="rw">+${e.reward}</div>`:"")+`</div>`;
+    }).join("");
+  }catch(e){}
+}
+
+function hud(){
+  if(!st){$("calDate").textContent="offline";$("clockPhase").textContent="no connection";return;}
+  $("calDate").textContent=st.date||"—";
+  const cs=st.clock_state||{};
+  $("calSub").textContent=(st.is_night?"🌙 night":"☀ "+(cs.phase||"day"))+" · "+(cs.day_elapsed||0)+" days";
+  $("clockTime").textContent=st.clock||"—";
+  $("clockPhase").textContent=(st.is_night?"🌙 sleeping (night)":"☀ awake");
+  need("hunger");need("energy");need("social");
+  const em=st.emotion;$("mood").textContent=em.mood;
+  $("plV").textContent=em.pleasure.toFixed(2);$("arV").textContent=em.arousal.toFixed(2);$("doV").textContent=em.dominance.toFixed(2);
+  $("posV").textContent=`${st.position.x.toFixed(1)} , ${st.position.z.toFixed(1)}`;
+  $("zoneV").textContent=st.zone;
+  $("spdV").textContent=`≤ ${st.speed_cap_mps??5.56} m/s (20 km/h)`;
+  const rl=st.rl||{};$("rlUpdV").textContent=rl.n_updates;$("rlRewV").textContent=rl.total_reward;$("rlEpsV").textContent=rl.epsilon;$("rlQV").textContent=rl.q_table_size;
+  facts(st.facts);
+}
+function need(id){const v=st.needs[id];$(id+"V").textContent=v.toFixed(2);const b=$(id+"B"),p=clamp(v*100,0,100);b.style.width=p+"%";b.style.background=p<35?"var(--bad)":p<60?"var(--warn)":"var(--good)";}
+function facts(f){const a=f&&Object.keys(f).length?Object.entries(f):[];$("facts").innerHTML=a.length?a.map(kv=>`<span class="chip">${esc(kv[1])}</span>`).join(""):'<span class="chip">—</span>';}
+
+/* ============ 2D map ============ */
+const img=$("map2d");
+img.onload=()=>{img.style.opacity=1;};
+img.src="/map.png?"+Date.now();
+function mapFit(){
+  const c=$("v2d");
+  const cw=Math.max(c.clientWidth||innerWidth,1), ch=Math.max(c.clientHeight||innerHeight,1);
+  const s=Math.min(cw/MAP, ch/MAP);          // letterbox scale (keep aspect)
+  const w=MAP*s, h=MAP*s;
+  return {x:(cw-w)/2, y:(ch-h)/2, w, h, s};
+}
+function fitCanvas(){
+  const f=mapFit();
+  pixelScale=Math.max(1,window.devicePixelRatio||1);
+  oc.setTransform(1,0,0,1,0,0);
+  // make the canvas match the contained image box exactly (device px)
+  oc.canvas.style.left=f.x+"px"; oc.canvas.style.top=f.y+"px";
+  oc.canvas.style.width=f.w+"px"; oc.canvas.style.height=f.h+"px";
+  oc.canvas.width=Math.max(1,Math.floor(f.w*pixelScale));
+  oc.canvas.height=Math.max(1,Math.floor(f.h*pixelScale));
+  oc.scale(pixelScale, pixelScale);
+  return f;
+}
+function draw2d(){
+  if(!st)return;
+  const f=fitCanvas();
+  oc.clearRect(0,0,f.w,f.h);
+  trail.push([st.position.x,st.position.z]);if(trail.length>2500)trail.shift();
+  oc.strokeStyle="rgba(79,208,255,.4)";oc.lineWidth=1;oc.beginPath();
+  oc.moveTo(trail[0][0]*f.s, trail[0][1]*f.s);
+  for(let i=1;i<trail.length;i++)oc.lineTo(trail[i][0]*f.s, trail[i][1]*f.s);
+  oc.stroke();
+  const px=clamp(st.position.x,0,MAP)*f.s, pz=clamp(st.position.z,0,MAP)*f.s;
+  oc.beginPath();oc.arc(px,pz,8*f.s,0,Math.PI*2);oc.fillStyle="rgba(79,208,255,.25)";oc.fill();
+  oc.beginPath();oc.arc(px,pz,3.5*f.s,0,Math.PI*2);oc.fillStyle="#4fd0ff";oc.fill();
+  oc.font=`${Math.max(8,12*f.s)}px sans-serif`;
+  oc.fillText(st.is_night?"😴":"🤖",px+4*pixelScale,pz-4*pixelScale);
+}
+
+/* ============ 3D (three.js r128) ============ */
+let renderer,scene,camera,agentRoot,ground,sunLight,ambLight;
+let agentShow={x:520,z:480};
+let orbit={ang:2.4,pitch:0.5,dist:640,tx:500,ty:18,tz:500};
+let keys={};
+let V_FWD=null,V_RIGHT=null,V_UP=null;
+let activeView=0; // 0=2d,1=3d
+
+function init3d(){
+  if(renderer)return;   // only build once
+  try{
+    const holder=$("v3d");
+    renderer=new THREE.WebGLRenderer({antialias:false});
+    renderer.setPixelRatio(window.devicePixelRatio||1);
+    holder.insertBefore(renderer.domElement,holder.firstChild);
+    scene=new THREE.Scene();
+    camera=new THREE.PerspectiveCamera(60, holder.clientWidth/Math.max(1,holder.clientHeight), 1, 50000);
+    // lights (bright so the scene is never black)
+    sunLight=new THREE.DirectionalLight(0xffffff,1.2);
+    sunLight.position.set(1,2,0.5);scene.add(sunLight);
+    const amb=new THREE.AmbientLight(0xffffff,0.55);scene.add(amb);
+    // ground plane covering the world 0..WORLD on each axis
+    const groundMat=new THREE.MeshLambertMaterial({color:0x3a5a24, side:THREE.DoubleSide});
+    ground=new THREE.Mesh(new THREE.PlaneGeometry(WORLD,WORLD),groundMat);
+    ground.rotation.x=-Math.PI/2;           // lay flat, top faces +Y
+    ground.position.set(WORLD/2,0,WORLD/2); // center on the world
+    scene.add(ground);
+    // building bodies
+    const cell=m3d?m3d.cell_m:6;
+    const pal={};if(m3d)for(const k in m3d.palette){const b=m3d.palette[k];pal[Number(k)]=(b[0]<<16)|(b[1]<<8)|b[2];}
+    const cache={};
+    const geom=new THREE.BoxGeometry(cell,1,cell);
+    if(m3d)for(const b of m3d.bodies){
+      const[xi,zi,mat,h]=b;if(!h)continue;
+      const col=pal[mat]||0x888888;
+      let matObj=cache[col];if(!matObj){matObj=new THREE.MeshLambertMaterial({color:col});cache[col]=matObj;}
+      const me=new THREE.Mesh(geom,matObj);
+      me.position.set(xi*cell+cell/2, (h*cell)/2, zi*cell+cell/2);
+      me.scale.set(1,h*cell,1);
+      scene.add(me);
+    }
+    // agent figure (walking sprite)
+    agentRoot=new THREE.Group();
+    const bm=new THREE.MeshLambertMaterial({color:0x3fd9ff});
+    const body=new THREE.Mesh(new THREE.BoxGeometry(1.1,1.9,1.1),bm);body.position.y=0.95;
+    const head=new THREE.Mesh(new THREE.BoxGeometry(0.9,0.8,0.9),new THREE.MeshLambertMaterial({color:0xffe0b8}));head.position.y=2.3;
+    agentRoot.add(body,head);scene.add(agentRoot);
+    placeCamera();
+    bindControls();
+    resize3d();                // size the real (now visible) container
+    renderer.render(scene,camera);
+    console.log("3D ready: world",WORLD,"bodies",m3d&&m3d.bodies.length);
+  }catch(e){console.error("init3d failed:",e);}
+}
+
+function placeCamera(){
+  if(!camera)return;
+  orbit.pitch=clamp(orbit.pitch,0.05,1.45);orbit.dist=clamp(orbit.dist,60,3000);
+  const cy=orbit.ty+orbit.dist*Math.sin(orbit.pitch);
+  const r=orbit.dist*Math.cos(orbit.pitch);
+  const cx=orbit.tx+r*Math.cos(orbit.ang), cz=orbit.tz+r*Math.sin(orbit.ang);
+  camera.position.set(cx,cy,cz);
+  camera.lookAt(new THREE.Vector3(orbit.tx,orbit.ty,orbit.tz));
+  camera.updateMatrixWorld();
+  // world-space basis for projecting the thinking box to the screen
+  const fx=orbit.tx-cx,fy=orbit.ty-cy,fz=orbit.tz-cz;const fl=Math.hypot(fx,fy,fz)||1;
+  V_FWD={x:fx/fl,y:fy/fl,z:fz/fl};
+  const up={x:0,y:1,z:0};
+  V_RIGHT=ncross(V_FWD,up);
+  V_UP=ncross(V_RIGHT,V_FWD);
+}
+function ncross(a,b){const r={x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x};const l=Math.hypot(r.x,r.y,r.z);return l?{x:r.x/l,y:r.y/l,z:r.z/l}:{x:0,y:1,z:0};}
+
+function bindControls(){
+  const el=renderer.domElement;
+  el.addEventListener("mousedown",e=>{el._drag=true;el._dx=e.clientX;el._dy=e.clientY;el.style.cursor="grabbing";});
+  window.addEventListener("mouseup",()=>{if(el._drag){el.style.cursor="";}el._drag=false;});
+  el.addEventListener("mousemove",e=>{
+    if(!el._drag)return;
+    const dx=e.clientX-el._dx,dy=e.clientY-el._dy;el._dx=e.clientX;el._dy=e.clientY;
+    orbit.ang-=dx*0.006;orbit.pitch=clamp(orbit.pitch+dy*0.006,0.05,1.45);placeCamera();
+  });
+  el.addEventListener("wheel",e=>{e.preventDefault();orbit.dist+=e.deltaY*0.5;placeCamera();},{passive:false});
+  window.addEventListener("keydown",e=>keys[e.key.toLowerCase()]=true);
+  window.addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+}
+function flyCamera(dt){
+  let dx=0,dz=0,du=0;
+  const fwd={x:V_FWD.x,y:0,z:V_FWD.z};
+  if(keys['w']){dx+=fwd.x;dz+=fwd.z;}
+  if(keys['s']){dx-=fwd.x;dz-=fwd.z;}
+  if(keys['a']){dx-=V_RIGHT.x;dz-=V_RIGHT.z;}
+  if(keys['d']){dx+=V_RIGHT.x;dz+=V_RIGHT.z;}
+  if(keys[' '])du+=1;if(keys['shift'])du-=1;
+  const move=Math.max(0.8,orbit.dist)*1.4*dt;
+  orbit.tx=clamp(orbit.tx+dx*move,0,WORLD);
+  orbit.tz=clamp(orbit.tz+dz*move,0,WORLD);
+  orbit.ty=clamp(orbit.ty+du*move,1,300);
+  placeCamera();
+}
+
+let lastT=performance.now();
+function loop(t){
+  const dt=clamp((t-lastT)/1000,0,0.06);lastT=t;
+  if(renderer&&activeView===1){
+    if(st){
+      // day/night sky + lighting
+      const night=st.is_night;
+      renderer.setClearColor(night?0x0d1530:0x8fc4ff,1);
+      sunLight.intensity=night?0.10:1.25;
+      // move agent toward target at <= 20 km/h of real time
+      const tx=st.position.x,tz=st.position.z;
+      let dx=tx-agentShow.x,dz=tz-agentShow.z;const d=Math.hypot(dx,dz);
+      if(d>0.01){const s=Math.min(d,SPEED*dt);agentShow.x+=dx/d*s;agentShow.z+=dz/d*s;}
+      agentRoot.position.set(agentShow.x,0,agentShow.z);
+      agentRoot.rotation.y=((st.heading||0)*Math.PI/180);
+    }
+    flyCamera(dt);
+    renderer.render(scene,camera);
+    placeThinkBox();
+  }
+  requestAnimationFrame(loop);
+}
+
+function placeThinkBox(){
+  if(!activeView||!renderer||!st){$("thinkBox").style.display="none";return;}
+  const hx=agentShow.x,hy=3.4,hz=agentShow.z;
+  const rx=hx-camera.position.x,ry=hy-camera.position.y,rz=hz-camera.position.z;
+  const depth=V_FWD.x*rx+V_FWD.y*ry+V_FWD.z*rz;
+  const pl=V_RIGHT.x*rx+V_RIGHT.y*ry+V_RIGHT.z*rz;
+  const pf=V_UP.x*rx+V_UP.y*ry+V_UP.z*rz;
+  const halfFov=Math.tan((camera.fov*0.5)*Math.PI/180);
+  // r128 setSize writes CSS pixels to canvas.style; the canvas fills #v3d,
+  // so CSS-local coords already match #v3d (the think box's containing block).
+  const dw=renderer.domElement.clientWidth||innerWidth;
+  const dh=renderer.domElement.clientHeight||innerHeight;
+  if(depth<=1.0){$("thinkBox").style.display="none";return;}
+  const sx=dw/2+(pl/depth/halfFov)*(dw/2);
+  const sy=dh/2-(pf/depth/halfFov)*(dw/2);
+  if(depth>4000||sx<0||sx>dw||sy<0||sy>dh){$("thinkBox").style.display="none";return;}
+  const tb=$("thinkBox");
+  tb.style.left=sx+"px";tb.style.top=sy+"px";tb.style.display="block";
+  $("tbWho").textContent=(st.name||"Aria");
+  $("tbClock").textContent=st.clock||"—";
+  const lastMsg=lastActionMsg||st.clock||"";
+  $("tbText").textContent=(st.is_night?"😴 "+lastMsg:"🤔 "+lastMsg);
+}
+let lastActionMsg="";
+
+function resize3d(){
+  if(!renderer)return;
+  const w=Math.max($("v3d").clientWidth||innerWidth,1),h=Math.max($("v3d").clientHeight||innerHeight,1);
+  renderer.setSize(w,h);
+  camera.aspect=w/h;camera.updateProjectionMatrix();
+  renderer.setClearColor(st&&st.is_night?0x0d1530:0x8fc4ff,1);
+}
+
+/* ============ controls ============ */
+async function step(){
+  const b=$("stepBtn");b.disabled=true;b.textContent="…";
+  try{
+    const r=await(await fetch("/tick",{method:"POST"})).json();
+    if(r&&r.thought)lastActionMsg=r.thought;
+    if(r&&r.action&&r.action.type)lastActionMsg=(r.action.type==="idle")?(r.thought||""):((st&&st.is_night)?("sleeping"):r.thought||"");
+  }catch(e){}
+  b.disabled=false;b.textContent="⏭ Step";
+  await tick();await feed();
+}
+function toggle(){autoplay=!autoplay;if(autoplay){$("playBtn").textContent="❚❚ Pause";timer=setInterval(step,1100);}else{$("playBtn").textContent="▶ Autoplay";clearInterval(timer);}}
+async function reset(){await fetch("/reset",{method:"POST"});trail=[];await tick();await feed();}
+async function sendChat(){
+  const t=$("chatIn").value.trim();if(!t)return;$("chatOut").textContent="thinking…";
+  try{const r=await(await fetch("/chat",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({text:t})})).json();$("chatOut").textContent=(r.reply||"…").toString();}catch(e){$("chatOut").textContent="err:"+e;}
+  $("chatIn").value="";
+}
+
+$("playBtn").onclick=toggle;$("resetBtn").onclick=reset;$("stepBtn").onclick=step;
+$("chatBtn").onclick=sendChat;$("chatIn").addEventListener("keydown",e=>e.key==="Enter"&&sendChat());
+
+function switchView(v){
+  activeView=v;
+  $("tab2d").className=v? "":"on";
+  $("tab3d").className=v? "on":"";
+  $("v2d").className=v? "":"on";
+  $("v3d").className=v? "on":"";
+  if(v){
+    // ensure the 3D view is built only once, and only now that #v3d is visible/sized
+    if(!renderer)init3d();
+    resize3d();
+  }
+}
+$("tab2d").onclick=()=>switchView(0);
+$("tab3d").onclick=()=>switchView(1);
+
+window.addEventListener("resize",()=>{ if(activeView===1)resize3d(); });
+
+(async function main(){
+  switchView(0);
+  load3d();
+  setInterval(()=>{tick();feed();},1400);
+  setInterval(()=>{tick();},400);
+  await tick();await feed();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
