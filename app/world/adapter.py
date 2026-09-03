@@ -119,6 +119,39 @@ class WorldAdapter:
             self.house_positions = positions[:200]
             self.house_count = total
 
+    def nearest_house(self, x: float, z: float) -> tuple[float, float] | None:
+        """Nearest known house position to (x, z), or None when no house positions
+        were loaded from the world meta."""
+        if not self.house_positions:
+            return None
+        return min(
+            self.house_positions,
+            key=lambda p: math.hypot(p[0] - x, p[1] - z),
+        )
+
+    def walkable_near(self, x: float, z: float, max_search: float = 40.0) -> tuple[float, float]:
+        """Return a walkable base position at or near (x, z).
+
+        House/landmark footprints are usually a single unwalkable voxel cell, so
+        the exact spot may block an agent from arriving. This scans an expanding
+        ring around the target for the nearest walkable cell, so the agent always
+        has a reachable destination.
+        """
+        if self.walkable(x, z):
+            return (x, z)
+        step = 4.0
+        ring = 0
+        while ring * step <= max_search:
+            for dx in range(-ring * int(step), ring * int(step) + 1, int(step)):
+                for dz in range(-ring * int(step), ring * int(step) + 1, int(step)):
+                    if max(abs(dx), abs(dz)) < (ring - 1) * int(step):
+                        continue  # already checked on a tighter ring
+                    nx, nz = x + dx, z + dz
+                    if 0 <= nx <= WORLD_SIZE and 0 <= nz <= WORLD_SIZE and self.walkable(nx, nz):
+                        return (round(nx, 1), round(nz, 1))
+            ring += 1
+        return (x, z)
+
     def zone(self, x: float, z: float) -> str:
         if x < 100.0:
             return "west farm belt"

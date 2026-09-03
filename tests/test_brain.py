@@ -69,6 +69,51 @@ def test_night_sleep_fully_restores_energy(tmp_path):
     assert core["energy"] == 1.0
 
 
+def test_night_sends_agent_home_to_sleep_without_wandering(tmp_path):
+    engine = make_engine(tmp_path)
+    core = engine._core()
+    core["clock_sec"] = 22 * 3600  # 22:00 → night (stays night for the whole run)
+    core["clock_days"] = 0
+    core["energy"] = 0.3
+    engine._save(core)
+    home = engine._ensure_home(engine._core())
+
+    sleeps = 0
+    slept_pos = None
+    for _ in range(5):
+        r = engine.tick()
+        kind = r["action"]["type"]
+        # The agent must never roam after dark: only getting home or sleeping.
+        assert kind in ("go_to", "sleep")
+        if kind == "go_to":
+            assert r["action"]["target"] == "home"
+        # Once it has started sleeping it must stay put at home (never move).
+        if slept_pos is not None:
+            cur = (r["position"]["x"], r["position"]["z"])
+            assert cur == slept_pos, "agent moved after falling asleep at night"
+            assert kind == "sleep"
+        if kind == "sleep":
+            sleeps += 1
+            slept_pos = (r["position"]["x"], r["position"]["z"])
+            assert r["needs"]["energy"] == 1.0
+    assert sleeps >= 1, "agent never reached sleep during the night"
+    # It must actually arrive at its assigned home before/while sleeping.
+    hx, hz = home
+    assert ((slept_pos[0] - hx) ** 2 + (slept_pos[1] - hz) ** 2) ** 0.5 <= 2.0
+
+
+def test_home_is_assigned_and_stable(tmp_path):
+    engine = make_engine(tmp_path)
+    core = engine._core()
+    a = engine._ensure_home(core)
+    b = engine._ensure_home(core)
+    assert a == b  # same house every call
+    core2 = engine._core()
+    assert core2["home"] == [round(b[0], 1), round(b[1], 1)]  # persisted
+    st = engine.state()
+    assert st["home"] == {"x": round(b[0], 1), "z": round(b[1], 1)}
+
+
 def test_go_to_arrives_at_landmark(tmp_path):
     engine = make_engine(tmp_path)
     core = engine._core()

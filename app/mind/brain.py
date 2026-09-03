@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 
 from ..world.adapter import WorldAdapter
@@ -47,6 +48,7 @@ def default_core() -> dict:
         "pad": BASELINE.to_dict(),
         "latches": {},
         "convo": [],
+        "home": None,
         "rl": None,
     }
 
@@ -71,6 +73,38 @@ class AgentEngine:
         dx, dz = core.get("last_delta", (0.0, 0.0))
         return round(heading_to_degrees(dx, dz), 1)
 
+    def _ensure_home(self, core: dict) -> tuple[float, float]:
+        """Return the agent's assigned home, assigning one on first use.
+
+        A home is picked once (nearest known house if the world meta exposes any,
+        otherwise the nearest landmark) and persisted in the core so the agent
+        returns to the *same* house every night. If no house data is available we
+        fall back to a stable, reachable landmark so night sleep always has a
+        destination. The chosen spot is snapped to the nearest walkable cell so
+        the agent can actually reach the doorstep.
+        """
+        home = core.get("home")
+        if isinstance(home, (list, tuple)) and len(home) >= 2:
+            return (float(home[0]), float(home[1]))
+        x, z = core["pos"]
+        chosen = self.world.nearest_house(x, z)
+        if chosen is None:
+            chosen = min(
+                self.world.landmarks.values(),
+                key=lambda p: math.hypot(p[0] - x, p[1] - z),
+            )
+        chosen = self.world.walkable_near(*chosen)
+        core["home"] = [round(chosen[0], 1), round(chosen[1], 1)]
+        self._save(core)
+        return chosen
+
+    def _home_dict(self, core: dict) -> dict | None:
+        """Public, serialisable summary of the agent's home."""
+        home = core.get("home")
+        if not isinstance(home, (list, tuple)) or len(home) < 2:
+            return None
+        return {"x": round(home[0], 1), "z": round(home[1], 1)}
+
     def reset(self) -> None:
         self.store.reset()
         self.store.set_state("core", default_core())
@@ -84,6 +118,7 @@ class AgentEngine:
             "tick": core["tick"],
             "position": {"x": round(x, 1), "z": round(z, 1)},
             "heading": self._heading_deg(core),
+            "home": self._home_dict(core),
             "speed_cap_mps": round(SPEED_CAP_MPS, 3),
             "date": clock.date_string(core["clock_sec"], core["clock_days"]),
             "clock": clock.seconds_to_string(core["clock_sec"]),
@@ -166,7 +201,15 @@ class AgentEngine:
                 nz = min(998.0, max(2.0, z + dz * STEP_METERS))
             elif kind == "go_to":
                 target_name = str(action.get("target", "")).lower().replace(" ", "_")
-                target = self.world.landmarks.get(target_name)
+                if target_name == "home":
+                    _home = core.get("home")
+                    target = (
+                        (float(_home[0]), float(_home[1]))
+                        if isinstance(_home, (list, tuple)) and len(_home) >= 2
+                        else None
+                    )
+                else:
+                    target = self.world.landmarks.get(target_name)
                 if target is None:
                     out.append("blocked")
                     done = True
@@ -321,28 +364,45 @@ class AgentEngine:
         rl = self._rl(core)
 
         x, z = core["pos"]
+        night = clock.is_night(core["clock_sec"])
         surroundings = perception_block(self.world, x, z)
         prev_key = state_key(
             zone=self.world.zone(x, z),
             needs=core,
             n_actions=len(core.get("convo", [])),
-            night=clock.is_night(core["clock_sec"]),
+            night=night,
         )
 
-        llm_proposal = None
-        try:
-            llm_proposal = self.llm.decide(
-                self._system_prompt(pad, core), self._state_block(core, pad)
-            )
-        except LLMError as e:
-            llm_proposal = {
-                "thought": f"(mind offline: {e})",
-                "speech": "",
-                "action": {"type": "idle"},
-            }
+        if night:
+            # --- Night routine: go home and sleep; never wander. ---
+            # Deterministic (no LLM call): if not at home, head there; once
+            # there, sleep. This keeps the agent from roaming after dark.
+            home = self._ensure_home(core)
+            hx, hz = home
+            if (hx - x) ** 2 + (hz - z) ** 2 <= ARRIVAL_RADIUS ** 2:
+                action = {"type": "sleep", "target": "home"}
+                thought = "Night has fallen — back home and tucked into bed."
+            else:
+                action = {"type": "go_to", "target": "home"}
+                thought = "It's night; I should get home and sleep."
+            decision = {"thought": thought, "speech": "", "action": action}
+            rl_action_id = "go_to:home" if action["type"] == "go_to" else "sleep"
+        else:
+            llm_proposal = None
+            try:
+                llm_proposal = self.llm.decide(
+                    self._system_prompt(pad, core), self._state_block(core, pad)
+                )
+            except LLMError as e:
+                llm_proposal = {
+                    "thought": f"(mind offline: {e})",
+                    "speech": "",
+                    "action": {"type": "idle"},
+                }
 
-        candidates = propose_candidates(llm_proposal, self.world, core)
-        decision = rl.select(candidates, prev_key)
+            candidates = propose_candidates(llm_proposal, self.world, core)
+            decision = rl.select(candidates, prev_key)
+            rl_action_id = rl.last_action_id()
 
         needs_before = {k: core[k] for k in ("hunger", "energy", "social")}
         outcomes = self._execute_action(core, decision.get("action") or {})
@@ -361,7 +421,7 @@ class AgentEngine:
             n_actions=len(core.get("convo", [])),
             night=clock.is_night(core["clock_sec"]),
         )
-        rl.update(prev_key, rl.last_action_id(), reward, next_key)
+        rl.update(prev_key, rl_action_id, reward, next_key)
         core["rl"] = rl.to_dict()
 
         pad = appraise(pad, outcomes)
@@ -381,6 +441,7 @@ class AgentEngine:
             "tick": core["tick"],
             "position": {"x": round(nx, 1), "z": round(nz, 1)},
             "heading": self._heading_deg(core),
+            "home": self._home_dict(core),
             "clock_state": clock.clock_state(core["clock_sec"], core["clock_days"]),
             "is_night": clock.is_night(core["clock_sec"]),
             "zone": self.world.zone(nx, nz),
